@@ -1,0 +1,47 @@
+services:
+  temporal:
+    image: temporalio/temporal:latest
+    command: ["server", "start-dev", "--ip", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:7233:7233"
+      - "127.0.0.1:8233:8233"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  worker:
+    build: .
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TRANSFERIN_FIXTURE: /app/fixtures.json
+    restart: on-failure
+    depends_on:
+      temporal:
+        condition: service_healthy
+
+  api:
+    build: .
+    command:
+      [
+        "python",
+        "-m",
+        "uvicorn",
+        "transferin_foeniks.api:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+      ]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TRANSFERIN_FIXTURE: /app/fixtures.json
+      TRANSFERIN_POLL_DELAYS_SECONDS: ${TRANSFERIN_POLL_DELAYS_SECONDS:-300,900,3600,86400}
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: on-failure
+    depends_on:
+      temporal:
+        condition: service_healthy

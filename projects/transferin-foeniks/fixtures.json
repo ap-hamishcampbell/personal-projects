@@ -1,0 +1,14 @@
+{
+  "set_counts": {"EXAMPLE-EDI": 2},
+  "merge_references": {
+    "00000000-0000-0000-0000-000000000001|merge-1": "EXAMPLE-EDI",
+    "00000000-0000-0000-0000-000000000001|merge-2": "EXAMPLE-EDI"
+  },
+  "policy_numbers": {
+    "00000000-0000-0000-0000-000000000001|companyPolicy": "00000000001"
+  },
+  "order_status": {
+    "complete": true,
+    "orderLines": [{"papyrusXmlGenerationFailure": false}]
+  }
+}
