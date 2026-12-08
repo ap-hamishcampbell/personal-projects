@@ -99,6 +99,21 @@ GET `/cases/EXAMPLE-EDI` displays the case, recorded policy keys, merge
 observations, simulated order requests, escalations, and issues. Temporal must
 be available for the API and worker. The API does not expose a reset operation.
 
+### Run the Postman happy path
+
+Import [the Postman collection](postman/Foenix-Transfer-In-Happy-Path.postman_collection.json)
+and run it with the Collection Runner, using a 1000 ms request delay. It sends a
+synthetic request-sent event, acceptance and ready-for-Life events, two policy
+creation events, and two merge events. Its final request polls the case until
+the single simulated output order completes.
+
+For a quick run, set
+`$env:TRANSFERIN_POLL_DELAYS_SECONDS = "1,1,1,1"` before starting the API, or
+before `docker compose up` when using Compose. Otherwise, the first output
+status check uses the default five-minute delay. The collection uses the fixed
+`EXAMPLE-EDI` fixture and can be run once per fresh Temporal dev-server history;
+restart the development server before running it again.
+
 Supported keys are `moneyin.p41.requestSent`, `requestAccepted`,
 `requestCancelled`, `requestRejected`, `requestError`, `validationError`, `reminderSent`,
 `missingPayment`, `transferReadyForLife` (all prefixed `moneyin.p41.`), the three
@@ -141,6 +156,22 @@ systems.
 
 ## Behavior
 
+- Notifications for a case are applied strictly in the order Temporal records
+  them (FIFO per EDI reference; cases are independent). The workflow keeps the
+  current notification at the queue head until processing succeeds and only
+  then acknowledges it, marking its `eventId` as seen. Integration lookups
+  during notification processing (`get_set_count`, `get_deadlines`,
+  `get_policy_number`, `handle_validation_error`) retry indefinitely with
+  exponential backoff from one second capped at one minute, so all later
+  notifications wait behind a transiently failing one. Merge initiation,
+  output ordering/status, and task activities keep bounded three-attempt
+  retries. An explicitly non-retryable activity failure during notification
+  processing pauses the case in `system_error`, retains the failed
+  notification, and stops notification consumption until an operator
+  investigates; it is not skipped or retried in a loop. The case status
+  exposes `currentNotification` (key and receive sequence),
+  `pendingNotifications` (queued behind the current one), and
+  `processingFailure`.
 - `moneyin.p41.validationError` reports a validation failure during initial
   P41 response processing in Føniks Money In, after request-sent and before
   ready-for-Life. It sets the case state to `processing_error`, records the
@@ -155,7 +186,10 @@ systems.
   the mail. It is expected just before the P1/P2/P3 creation notifications.
   The first ready-for-Life event sets the case state to `processing` and causes
   one logical SET-count lookup, with retries; duplicate deliveries retain the
-  initial count. Policy creation and
+  initial count. The external system can return a null SET count when it has
+  data issues; this is treated as a retryable failure and the lookup repeats
+  (with the capped backoff above) until a valid count is returned. Policy
+  creation and
   other events do not trigger this lookup. If creation events arrive first,
   they are recorded but do not trigger a merge until ready-for-Life arrives.
   The merge is requested after that lookup succeeds and the number of distinct
@@ -177,9 +211,15 @@ systems.
   task hands remaining work to a person and output is requested for destinations
   merged so far. The deadlines use Copenhagen local time, weekends, and Danish
   public holidays. No new output is requested for later merges after handoff.
-- Cancellation stops new automatic business actions and flags prior or
-  in-flight actions for review. It cannot undo a request already accepted by an
-  external system. A new EDI reference creates a separate case.
+- Cancellation bypasses the notification queue: it immediately stops new
+  automatic business actions, discards pending notifications, ignores
+  notifications received afterwards, interrupts the wait on an in-flight or
+  retrying activity by requesting its cancellation, and closes a case that a
+  terminal integration failure had paused. Prior or in-flight merge/output
+  actions are flagged for review with a single bounded-retry task. It cannot
+  undo a request already accepted by an external system, and an external
+  system may not honor an activity cancellation request. A new EDI reference
+  creates a separate case.
 - Output-order status checks use the returned order ID. Success requires
   `complete: true` and explicit `papyrusXmlGenerationFailure: false` on every
   order line; null is not success. Explicit failure creates a simulated task
@@ -188,9 +228,11 @@ systems.
   checks continue daily. Set `TRANSFERIN_POLL_DELAYS_SECONDS` on the API process
   to four comma-separated positive second intervals to change this schedule for
   new workflows; the fourth interval also controls subsequent checks.
-- Activity errors after retries put the case in `system_error`; investigate via
-  Temporal and workflow status. Test-double tasks are visible in `tasks` but
-  are not delivered to Panorama.
+- Activity errors that exhaust bounded retries (merge initiation, output
+  ordering/status, tasks) put the case in `system_error`; investigate via
+  Temporal and workflow status. A non-retryable notification-processing error
+  does the same while retaining the failed notification. Test-double tasks are
+  visible in `tasks` but are not delivered to Panorama.
 
 ## Limitations
 
@@ -198,9 +240,14 @@ The real merge API, Føniks response lookup, document service status/error
 contract, authentication, deployment, and operator recovery are unimplemented.
 The prototype has no continue-as-new/versioning policy or integration with an
 actual task system. Start fresh local cases after changing workflow code;
-histories from the former first-creation SET-count trigger are not replay
-compatible with the ready-for-Life trigger. P41 samples lack stable event IDs,
-so identical reminder
+histories recorded before the acknowledge-on-success notification queue (or
+with the former first-creation SET-count trigger) are not replay compatible
+with the current workflow. Unbounded notification retries can grow a case
+backlog; watch `pendingNotifications` in the case status and Temporal's
+activity retry visibility. The durable ordering point is the order Temporal
+records signals for a case: concurrent HTTP deliveries have no intrinsic
+arrival order, and an event rejected with `503` before durable delivery is the
+sender's to retry. P41 samples lack stable event IDs, so identical reminder
 deliveries cannot reliably be distinguished. Accepted output retries can
 produce duplicate documents in a real system if an earlier response was lost;
 the chosen retry policy accepts this risk and is **not exactly once**.

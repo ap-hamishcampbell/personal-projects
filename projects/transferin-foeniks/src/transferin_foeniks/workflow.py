@@ -12,6 +12,14 @@ with workflow.unsafe.imports_passed_through():
 
 ACTIVITY_TIMEOUT = timedelta(seconds=30)
 RETRY = RetryPolicy(initial_interval=timedelta(seconds=1), maximum_attempts=3)
+# Notification processing retries indefinitely with capped backoff so later
+# notifications wait behind a transiently failing one instead of being skipped.
+NOTIFICATION_RETRY = RetryPolicy(
+    initial_interval=timedelta(seconds=1),
+    backoff_coefficient=2.0,
+    maximum_interval=timedelta(minutes=1),
+    maximum_attempts=0,
+)
 DEFAULT_POLL_DELAYS = (300, 900, 3600, 86400)
 
 
@@ -46,18 +54,26 @@ class TransferInWorkflow:
         self.issues: list[str] = []
         self.blocked = False
         self.alerted: set[str] = set()
+        self.active: dict[str, Any] | None = None
+        self.processing_failed: str | None = None
 
     @workflow.signal
     def notify(self, event: dict[str, Any]) -> None:
         """Record a notification for deterministic processing by the workflow."""
+        if self.cancelled:
+            return
         if event["key"] == contracts.CANCELLED:
-            self.cancelled = True
             payload = event["payload"]
             self.cancellation = {
                 name: payload[name]
                 for name in ("reason", "cancellationReason", "description")
                 if name in payload
             }
+            # Business cancellation bypasses the queue: stop automatic
+            # processing and discard pending notifications.
+            self.cancelled = True
+            self.events.clear()
+            return
         event["receivedAt"] = workflow.now().isoformat()
         self.receive_sequence += 1
         event["receiveSequence"] = self.receive_sequence
@@ -66,6 +82,9 @@ class TransferInWorkflow:
     @workflow.query
     def status(self) -> dict[str, Any]:
         """Return the current case observations and integration status."""
+        pending = len(self.events)
+        if self.active is not None and pending:
+            pending -= 1
         return {
             "ediReference": self.reference,
             "state": self.state,
@@ -81,21 +100,47 @@ class TransferInWorkflow:
             "issues": self.issues,
             "tasks": sorted(self.alerted),
             "deadlines": self.deadlines,
+            "currentNotification": self.active,
+            "pendingNotifications": pending,
+            "processingFailure": self.processing_failed,
         }
 
-    async def call(self, name: str, argument: Any) -> Any:
-        """Run an integration activity with the shared timeout and retry policy."""
-        return await workflow.execute_activity(
-            name, argument, start_to_close_timeout=ACTIVITY_TIMEOUT, retry_policy=RETRY
-        )
+    async def call(
+        self,
+        name: str,
+        argument: Any,
+        retry: RetryPolicy = RETRY,
+        interruptible: bool = True,
+    ) -> Any:
+        """Run an activity, abandoning the wait when the case is cancelled.
 
-    async def alert(self, reason: str) -> None:
+        Returns ``None`` without a result when business cancellation interrupts
+        an interruptible call. Cancellation cannot undo a side effect the
+        external system already accepted.
+        """
+        if interruptible and self.cancelled:
+            return None
+        handle = workflow.start_activity(
+            name, argument, start_to_close_timeout=ACTIVITY_TIMEOUT, retry_policy=retry
+        )
+        if interruptible:
+            await workflow.wait_condition(lambda: handle.done() or self.cancelled)
+            if not handle.done():
+                handle.cancel()
+                return None
+        return await handle
+
+    async def alert(self, reason: str, interruptible: bool = True) -> None:
         """Create at most one simulated escalation task for a given reason."""
         if reason in self.alerted:
             return
         await self.call(
-            "create_task", {"ediReference": self.reference, "reason": reason}
+            "create_task",
+            {"ediReference": self.reference, "reason": reason},
+            interruptible=interruptible,
         )
+        if interruptible and self.cancelled:
+            return
         self.alerted.add(reason)
 
     async def fail(self, reason: str) -> None:
@@ -115,13 +160,15 @@ class TransferInWorkflow:
         )
 
     async def process_event(self, event: dict[str, Any]) -> None:
-        """Apply one notification to the accumulated transfer case state."""
+        """Apply one notification to the accumulated transfer case state.
+
+        The caller acknowledges the event (removes it from the queue and marks
+        its event ID as seen) only after this returns without an error.
+        """
         key, payload = event["key"], event["payload"]
         event_id = payload.get("eventId")
         if event_id and event_id in self.seen:
             return
-        if event_id:
-            self.seen.add(event_id)
         if key == contracts.REQUEST_SENT:
             if "requestSent" not in self.milestones:
                 self.milestones.append("requestSent")
@@ -134,13 +181,13 @@ class TransferInWorkflow:
             if "readyForLife" not in self.milestones:
                 self.milestones.append("readyForLife")
                 self.state = "processing"
-                self.expected = await self.call("get_set_count", self.reference)
+                self.expected = await self.call(
+                    "get_set_count", self.reference, retry=NOTIFICATION_RETRY
+                )
                 if self.cancelled:
                     return
                 if len(self.policies) > self.expected:
                     await self.fail("More policies created than the initial SET count")
-        elif key == contracts.CANCELLED:
-            self.cancelled = True
         elif key == contracts.REJECTED:
             if self.rejection is None:
                 self.rejection = {
@@ -164,6 +211,7 @@ class TransferInWorkflow:
                     "personId": self.person_id,
                     "notification": payload,
                 },
+                retry=NOTIFICATION_RETRY,
             )
         elif key in {contracts.REMINDER, contracts.MISSING_PAYMENT}:
             self.milestones.append(key)
@@ -175,7 +223,9 @@ class TransferInWorkflow:
             self.policies[policy] = ap_id
             if self.first_received is None:
                 self.first_received = event["receivedAt"]
-                self.deadlines = await self.call("get_deadlines", self.first_received)
+                self.deadlines = await self.call(
+                    "get_deadlines", self.first_received, retry=NOTIFICATION_RETRY
+                )
                 if self.cancelled:
                     return
             if self.expected is not None and len(self.policies) > self.expected:
@@ -190,7 +240,9 @@ class TransferInWorkflow:
                 await self.fail("Merge source does not match a created policy")
                 return
             number = await self.call(
-                "get_policy_number", {"apId": ap_id, "policyKey": target}
+                "get_policy_number",
+                {"apId": ap_id, "policyKey": target},
+                retry=NOTIFICATION_RETRY,
             )
             if self.cancelled:
                 return
@@ -217,6 +269,8 @@ class TransferInWorkflow:
             "package": package,
         }
         order_id = await self.call("order_package", request)
+        if self.cancelled:
+            return
         self.orders[key] = {
             "orderId": order_id,
             "request": request,
@@ -332,23 +386,51 @@ class TransferInWorkflow:
     async def run(self, initial: dict[str, Any]) -> dict[str, Any]:
         """Consume events, orchestrate activities, and finish or await more work."""
         while True:
-            try:
-                if self.cancelled:
-                    self.state = "cancelled"
-                    if self.merge_requested or self.output_started:
+            if self.cancelled:
+                self.state = "cancelled"
+                self.active = None
+                if self.merge_requested or self.output_started:
+                    try:
                         await self.alert(
-                            "Cancellation: review prior or in-flight actions"
+                            "Cancellation: review prior or in-flight actions",
+                            interruptible=False,
                         )
-                    return self.status()
+                    except ActivityError as exc:
+                        reason = f"Cancellation review task failed: {exc.cause or exc}"
+                        if reason not in self.issues:
+                            self.issues.append(reason)
+                return self.status()
 
-                if self.events:
-                    event = self.events.pop(0)
-                    if "receivedAt" not in event:
-                        event["receivedAt"] = workflow.now().isoformat()
+            if self.events and self.processing_failed is None:
+                # Keep the queue head until processing succeeds so a failure
+                # retains the event and blocks later notifications (FIFO).
+                event = self.events[0]
+                if "receivedAt" not in event:
+                    event["receivedAt"] = workflow.now().isoformat()
+                self.active = {
+                    "key": event["key"],
+                    "receiveSequence": event.get("receiveSequence", 0),
+                }
+                try:
                     await self.process_event(event)
-                    continue
+                except ActivityError as exc:
+                    reason = f"Integration failed: {exc.cause or exc}"
+                    if reason not in self.issues:
+                        self.issues.append(reason)
+                    self.processing_failed = reason
+                    self.state = "system_error"
+                else:
+                    if not self.cancelled:
+                        if self.events and self.events[0] is event:
+                            self.events.pop(0)
+                        event_id = event["payload"].get("eventId")
+                        if event_id:
+                            self.seen.add(event_id)
+                        self.active = None
+                continue
 
-                if not self.blocked:
+            if not self.blocked and self.processing_failed is None:
+                try:
                     if self.rejection is not None and not self.output_started:
                         await self.start_outputs()
                     elif self.expected is not None and not self.rejection:
@@ -395,17 +477,20 @@ class TransferInWorkflow:
                     ):
                         self.state = "needs_review" if self.issues else "completed"
                         return self.status()
-            except ActivityError as exc:
-                reason = f"Integration failed: {exc}"
-                if reason not in self.issues:
-                    self.issues.append(reason)
-                self.state = "system_error"
-                self.blocked = True
+                except ActivityError as exc:
+                    reason = f"Integration failed: {exc.cause or exc}"
+                    if reason not in self.issues:
+                        self.issues.append(reason)
+                    self.state = "system_error"
+                    self.blocked = True
 
-            timeout = self.next_wait() if not self.blocked else None
+            paused = self.blocked or self.processing_failed is not None
+            timeout = None if paused else self.next_wait()
             try:
                 await workflow.wait_condition(
-                    lambda: bool(self.events) or self.cancelled, timeout=timeout
+                    lambda: self.cancelled
+                    or (bool(self.events) and self.processing_failed is None),
+                    timeout=timeout,
                 )
             except TimeoutError:
                 pass

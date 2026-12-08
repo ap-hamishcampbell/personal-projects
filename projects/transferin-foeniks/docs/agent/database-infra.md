@@ -17,6 +17,12 @@
   Compose listens on `0.0.0.0` inside the API container but publishes the host
   port on `127.0.0.1`; preserve that loopback-only host binding
   (`README.md`, `compose.yaml`).
-- Each workflow run processes its event queue sequentially. Activities run
-  through a worker thread pool with ten workers
-  (`src/transferin_foeniks/workflow.py`, `src/transferin_foeniks/worker.py`).
+- Each workflow run processes its event queue sequentially and acknowledges a
+  notification only after it is processed successfully. A failing notification
+  blocks all later notifications for that case (integration lookups retry
+  indefinitely with capped backoff; a non-retryable failure pauses the case
+  with the notification retained). Business cancellation is the exception: it
+  bypasses the queue, clears pending notifications, and interrupts the
+  in-flight activity wait. Activities run through a worker thread pool with
+  ten workers (`src/transferin_foeniks/workflow.py`,
+  `src/transferin_foeniks/worker.py`).

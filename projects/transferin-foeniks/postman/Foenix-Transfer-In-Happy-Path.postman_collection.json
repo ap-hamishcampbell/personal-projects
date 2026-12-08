@@ -1,0 +1,411 @@
+{
+  "info": {
+    "_postman_id": "d603daf8-8358-4b1f-bcc6-6b16aa1c85ba",
+    "name": "Føniks Transfer-In Happy Path",
+    "description": "Runs the local synthetic transfer-in flow from request sent through merged policies and completed output. Import this collection and run it with the Postman Collection Runner. Set the Runner delay to 1000 ms so the final status poll does not repeatedly hit the API without a pause. The collection uses the fixed EXAMPLE-EDI fixture and can be run once per fresh Temporal dev-server history; the API has no reset endpoint.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000",
+      "type": "string"
+    },
+    {
+      "key": "personId",
+      "value": "00000000-0000-0000-0000-000000000001",
+      "type": "string"
+    },
+    {
+      "key": "reference",
+      "value": "EXAMPLE-EDI",
+      "type": "string"
+    },
+    {
+      "key": "sourcePolicy1",
+      "value": "source-1",
+      "type": "string"
+    },
+    {
+      "key": "sourcePolicy2",
+      "value": "source-2",
+      "type": "string"
+    },
+    {
+      "key": "destinationPolicy",
+      "value": "companyPolicy",
+      "type": "string"
+    },
+    {
+      "key": "maxStatusPolls",
+      "value": "600",
+      "type": "string"
+    },
+    {
+      "key": "statusPollAttempts",
+      "value": "0",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "01 - Request sent",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"key\": \"moneyin.p41.requestSent\",\n  \"payload\": {\n    \"personId\": \"{{personId}}\",\n    \"secondaryId\": \"{{reference}}\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('request sent is accepted', function () {",
+              "    pm.response.to.have.status(202);",
+              "    pm.expect(pm.response.json().status).to.eql('accepted');",
+              "});",
+              "pm.collectionVariables.set('statusPollAttempts', '0');"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Request accepted",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"key\": \"moneyin.p41.requestAccepted\",\n  \"payload\": {\n    \"personId\": \"{{personId}}\",\n    \"secondaryId\": \"{{reference}}\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('request accepted event is accepted', function () {",
+              "    pm.response.to.have.status(202);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Transfer ready for Life",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"key\": \"moneyin.p41.transferReadyForLife\",\n  \"payload\": {\n    \"personId\": \"{{personId}}\",\n    \"secondaryId\": \"{{reference}}\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('ready-for-Life event is accepted', function () {",
+              "    pm.response.to.have.status(202);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Create source policy 1",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"key\": \"life.commitment.p41.transferInP1\",\n  \"payload\": {\n    \"secondaryId\": \"{{personId}}\",\n    \"policyKey\": \"{{sourcePolicy1}}\",\n    \"eventId\": \"postman-create-1\",\n    \"additionalProperties\": {\n      \"ediReference\": \"{{reference}}\"\n    }\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('first policy creation is accepted', function () {",
+              "    pm.response.to.have.status(202);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Create source policy 2",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"key\": \"life.commitment.p41.transferInP2\",\n  \"payload\": {\n    \"secondaryId\": \"{{personId}}\",\n    \"policyKey\": \"{{sourcePolicy2}}\",\n    \"eventId\": \"postman-create-2\",\n    \"additionalProperties\": {\n      \"ediReference\": \"{{reference}}\"\n    }\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('second policy creation is accepted', function () {",
+              "    pm.response.to.have.status(202);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Merge source policy 1",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"key\": \"life.commitment.mergePolicies\",\n  \"payload\": {\n    \"secondaryId\": \"{{personId}}\",\n    \"commandId\": \"merge-1\",\n    \"eventId\": \"postman-merge-1\",\n    \"additionalProperties\": {\n      \"fromPolicyKey\": \"{{sourcePolicy1}}\",\n      \"toPolicyKey\": \"{{destinationPolicy}}\"\n    }\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('first merge event is accepted', function () {",
+              "    pm.response.to.have.status(202);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 - Merge source policy 2",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"key\": \"life.commitment.mergePolicies\",\n  \"payload\": {\n    \"secondaryId\": \"{{personId}}\",\n    \"commandId\": \"merge-2\",\n    \"eventId\": \"postman-merge-2\",\n    \"additionalProperties\": {\n      \"fromPolicyKey\": \"{{sourcePolicy2}}\",\n      \"toPolicyKey\": \"{{destinationPolicy}}\"\n    }\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('second merge event is accepted', function () {",
+              "    pm.response.to.have.status(202);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 - Wait for case completion",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/cases/{{reference}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "cases",
+            "{{reference}}"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('case status endpoint responds successfully', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "if (pm.response.code !== 200) {",
+              "    pm.execution.setNextRequest(null);",
+              "} else {",
+              "    const status = pm.response.json();",
+              "    const attempts = Number(pm.collectionVariables.get('statusPollAttempts') || '0') + 1;",
+              "    const maxAttempts = Number(pm.collectionVariables.get('maxStatusPolls') || '600');",
+              "    pm.collectionVariables.set('statusPollAttempts', String(attempts));",
+              "    if (status.state === 'completed') {",
+              "        pm.test('happy path completed with one successful output order', function () {",
+              "            pm.expect(status.expectedSets).to.eql(2);",
+              "            pm.expect(Object.keys(status.createdPolicies)).to.have.lengthOf(2);",
+              "            pm.expect(Object.keys(status.merges)).to.have.lengthOf(2);",
+              "            const orders = Object.values(status.orders);",
+              "            pm.expect(orders).to.have.lengthOf(1);",
+              "            pm.expect(orders[0].state).to.eql('complete');",
+              "        });",
+              "        pm.execution.setNextRequest(null);",
+              "    } else if (attempts >= maxAttempts) {",
+              "        pm.test('case reaches completed state before poll limit', function () {",
+              "            pm.expect(status.state).to.eql('completed');",
+              "        });",
+              "        pm.execution.setNextRequest(null);",
+              "    } else {",
+              "        pm.execution.setNextRequest('08 - Wait for case completion');",
+              "    }",
+              "}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

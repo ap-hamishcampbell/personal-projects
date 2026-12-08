@@ -64,6 +64,13 @@ def business_deadline(start: datetime, days: int) -> datetime:
 def get_set_count(reference: str) -> int:
     """Look up and validate the expected transfer SET count."""
     count = fixture_value("set_counts", reference)
+    if count is None:
+        # The external system returns null for the saved response when it has
+        # data issues. Treat it as a transient failure so the lookup repeats
+        # until a valid count is returned.
+        raise ApplicationError(
+            "SET count is null (external data issue); retrying until a value exists"
+        )
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 10:
         raise ApplicationError("Expected SET count must be between 1 and 10")
     return count
